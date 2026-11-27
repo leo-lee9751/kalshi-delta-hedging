@@ -104,6 +104,55 @@ python3 -m wordlink show --board "EITP/LLFO/IISE/ETLL" # no device needed
 `--grids` sets how many words get a path map, `--more` how many extra are listed
 by name, and `--learn-dir` hides words already recorded in `rejected.txt`.
 
+### No Mac / no WebDriverAgent: read a mirrored phone off the computer screen
+
+`show` only needs to see the board, so it can read it from the computer's own
+screen while the phone is mirrored there (an AirPlay receiver such as
+LonelyScreen or AirServer on Windows; iPhone Mirroring on a Mac). Nothing is
+installed on the phone. Add `--screen` in place of `--wda`:
+
+```bash
+pip install -r requirements-wordlink.txt        # includes mss for screen capture
+
+# 1. With the mirrored board visible, drag a box around the tiles (Enter to confirm)
+python -m wordlink calibrate --screen --rows 4 --cols 4 --pick
+
+# 2. Check calibration_annotated.png, then run the command it prints, e.g.
+python -m wordlink show --screen --rows 4 --cols 4 --region "LEFT,TOP,WIDTH,HEIGHT"
+```
+
+The region is a position on the screen, so keep the mirror window where it was
+when you calibrated (don't move, resize or cover it) and keep the terminal
+beside it rather than on top. Use `--monitor 2` if the mirror is on a second
+display. `play` cannot use `--screen`: there is no connection to send swipes over.
+
+### No Mac, no mirroring: read the phone over a USB cable
+
+`--usb` pulls screenshots straight from an iPhone/iPad on a cable using
+[pymobiledevice3](https://github.com/doronz88/pymobiledevice3). It works from
+Windows, needs nothing installed on the phone, but the phone must have
+Developer Mode on. One-time phone setup (phone plugged in, unlocked, "Trust"
+tapped; on Windows install Apple's "Apple Devices" app or iTunes first):
+
+```bash
+pip install -r requirements-wordlink.txt
+python -m pymobiledevice3 amfi reveal-developer-mode   # then switch it on in Settings > Privacy & Security
+python -m pymobiledevice3 mounter auto-mount            # after the phone restarts
+```
+
+Then, with the game on screen:
+
+```bash
+python -m wordlink calibrate --usb --rows 4 --cols 4 --pick
+python -m wordlink show --usb --rows 4 --cols 4 --region "LEFT,TOP,WIDTH,HEIGHT"
+```
+
+It connects to the phone once and keeps that connection open, so screenshots
+after the first are quick. If that connection can't be kept, it prints a note
+and falls back to reconnecting for every screenshot (a second or two each).
+Lower `--poll-ms` / `--settle-ms` on `show` to refresh sooner still. `play`
+cannot use `--usb`.
+
 ### Getting the grid region right (and calibrating a new device)
 
 OCR needs to know where the grid is. Different devices (iPhone vs iPad, or two

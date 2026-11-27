@@ -55,6 +55,27 @@ def _solve_board(board: Board, min_length: int, dictionary: Optional[str]) -> Li
     return solver.solve(board)
 
 
+def _make_client(args):
+    """Screenshot source: this computer's screen (--screen) or the phone via WDA."""
+    if getattr(args, "usb", False):
+        from .screen import UsbClient
+
+        return UsbClient(udid=args.udid)
+    if getattr(args, "screen", False):
+        from .screen import ScreenClient
+
+        return ScreenClient(monitor=args.monitor)
+    return WDAClient(base_url=args.wda)
+
+
+def _source_flags(args) -> str:
+    if getattr(args, "usb", False):
+        return "--usb" + (f" --udid {args.udid}" if args.udid else "")
+    if getattr(args, "screen", False):
+        return "--screen" + (f" --monitor {args.monitor}" if args.monitor != 1 else "")
+    return f"--wda {args.wda}"
+
+
 def _format_path(path) -> str:
     return " ".join(f"({r},{c})" for r, c in path)
 
@@ -107,19 +128,33 @@ def cmd_calibrate(args) -> int:
     """
     from .vision import GridRegion, annotate_board, detect_grid_region, save_image
 
-    client = WDAClient(base_url=args.wda)
-    win_w, win_h = client.window_size()
+    client = _make_client(args)
+    src = _source_flags(args)
     image = client.screenshot(save_path=args.out)
     sh, sw = image.shape[:2]
-    scale = sw / win_w
-    print(f"Device logical size : {win_w} x {win_h} pts")
-    print(f"Screenshot size     : {sw} x {sh} px")
-    print(f"Scale factor        : {scale:.3f} px/pt (handled automatically)")
+    if args.usb:
+        print(f"Phone screenshot over USB: {sw} x {sh} px")
+    elif args.screen:
+        print(f"Captured monitor {args.monitor}: {sw} x {sh} px")
+    else:
+        win_w, win_h = client.window_size()
+        print(f"Device logical size : {win_w} x {win_h} pts")
+        print(f"Screenshot size     : {sw} x {sh} px")
+        print(f"Scale factor        : {sw / win_w:.3f} px/pt (handled automatically)")
     print(f"Saved screenshot    : {args.out}")
 
     if args.region:
         left, top, width, height = (int(v) for v in args.region.split(","))
         region = GridRegion(left, top, width, height, args.rows, args.cols)
+    elif args.pick:
+        from .screen import pick_region
+
+        print("Drag a box around the letter tiles in the window, then press Enter.")
+        region = pick_region(image, args.rows, args.cols)
+        if region is None:
+            print("No box selected; nothing saved.")
+            return 1
+        print(f"Picked region: {region.left},{region.top},{region.width},{region.height}")
     else:
         try:
             region = detect_grid_region(image, args.rows, args.cols)
@@ -129,10 +164,10 @@ def cmd_calibrate(args) -> int:
             )
         except Exception as exc:
             print(f"\nCould not auto-detect the grid: {exc}")
-            print(f"Open {args.out}, read off the pixel box around the tiles, then re-run:")
+            print("Re-run with --pick to drag a box around the tiles:")
             print(
-                f"  python3 -m wordlink calibrate --wda {args.wda} "
-                f"--rows {args.rows} --cols {args.cols} --region LEFT,TOP,WIDTH,HEIGHT"
+                f"  python -m wordlink calibrate {src} "
+                f"--rows {args.rows} --cols {args.cols} --pick"
             )
             return 1
 
@@ -144,13 +179,16 @@ def cmd_calibrate(args) -> int:
     save_image(args.annotated, annotated)
     print(f"\nSaved annotated preview: {args.annotated}")
     print("Open it and confirm the blue cell boxes sit on the tiles and the")
-    print("red letters are correct. If not, tweak --region / --rows / --cols.")
-    print("\nWhen it looks right, play with:")
-    print(
-        f"  python3 -m wordlink play --wda {args.wda} "
-        f"--rows {args.rows} --cols {args.cols} "
+    print("red letters are correct. If not, re-run with --pick or tweak --region.")
+    flags = (
+        f"{src} --rows {args.rows} --cols {args.cols} "
         f"--region {region.left},{region.top},{region.width},{region.height}"
     )
+    print("\nWhen it looks right, show the words with:")
+    print(f"  python -m wordlink show {flags}")
+    if not (args.screen or args.usb):
+        print("or auto-play with:")
+        print(f"  python -m wordlink play {flags}")
     return 0
 
 
@@ -192,7 +230,7 @@ def cmd_show(args) -> int:
         min_length=args.min_length,
     )
     watch(
-        WDAClient(base_url=args.wda),
+        _make_client(args),
         solver,
         rows=args.rows,
         cols=args.cols,
@@ -295,6 +333,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Screenshot the device and preview the grid region + OCR (for a new device/screen).",
     )
     p_cal.add_argument("--wda", default="http://localhost:8100", help="WDA base URL.")
+    p_cal.add_argument("--screen", action="store_true",
+                       help="Read the board from this computer's screen (phone mirrored to it) "
+                            "instead of from the phone via WDA.")
+    p_cal.add_argument("--monitor", type=int, default=1, help="Which monitor to capture with --screen (1 = primary).")
+    p_cal.add_argument("--usb", action="store_true",
+                       help="Read the board from an iPhone/iPad on a USB cable (pymobiledevice3; "
+                            "needs Developer Mode on the phone, no Mac or mirroring).")
+    p_cal.add_argument("--udid", help="With --usb: which device, if more than one is plugged in.")
+    p_cal.add_argument("--pick", action="store_true",
+                       help="Open the screenshot and drag a box around the tiles to set the region.")
     p_cal.add_argument("--rows", type=int, default=4)
     p_cal.add_argument("--cols", type=int, default=4)
     p_cal.add_argument("--region", help="Grid pixel box 'left,top,width,height'. Omit to auto-detect.")
@@ -311,6 +359,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_show.add_argument("--board", help="Solve a typed board instead of the device, rows separated by '/'.")
     p_show.add_argument("--board-file", help="Solve a board file instead of the device.")
     p_show.add_argument("--wda", default="http://localhost:8100", help="WDA base URL.")
+    p_show.add_argument("--screen", action="store_true",
+                       help="Read the board from this computer's screen (phone mirrored to it) "
+                            "instead of from the phone via WDA.")
+    p_show.add_argument("--monitor", type=int, default=1, help="Which monitor to capture with --screen (1 = primary).")
+    p_show.add_argument("--usb", action="store_true",
+                       help="Read the board from an iPhone/iPad on a USB cable (pymobiledevice3; "
+                            "needs Developer Mode on the phone, no Mac or mirroring).")
+    p_show.add_argument("--udid", help="With --usb: which device, if more than one is plugged in.")
     p_show.add_argument("--rows", type=int, default=4)
     p_show.add_argument("--cols", type=int, default=4)
     p_show.add_argument("--region", help="Grid pixel box 'left,top,width,height'. Omit to auto-detect.")
@@ -395,7 +451,13 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except RuntimeError as exc:
+        if not (getattr(args, "usb", False) or getattr(args, "screen", False)):
+            raise
+        print(f"error: {exc}")
+        return 1
 
 
 if __name__ == "__main__":

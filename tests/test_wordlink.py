@@ -351,3 +351,102 @@ def test_show_learn_dir_hides_rejected_words(tmp_path, capsys):
     (tmp_path / "rejected.txt").write_text(best + "\n")
     assert main(["show", "--board", "EITP/LLFO/IISE/ETLL", "--learn-dir", str(tmp_path)]) == 0
     assert f"{best} (" not in capsys.readouterr().out
+
+
+def test_screen_flags_select_the_screen_source(monkeypatch):
+    import wordlink.screen as screen
+    from wordlink.cli import _make_client, _source_flags, build_parser
+
+    made = []
+
+    class FakeScreen:
+        def __init__(self, monitor=1):
+            made.append(monitor)
+
+    monkeypatch.setattr(screen, "ScreenClient", FakeScreen)
+    parser = build_parser()
+    args = parser.parse_args(["show", "--screen", "--monitor", "2"])
+    assert isinstance(_make_client(args), FakeScreen) and made == [2]
+    assert _source_flags(args) == "--screen --monitor 2"
+    cal = parser.parse_args(["calibrate", "--screen", "--pick"])
+    assert cal.screen and cal.pick and _source_flags(cal) == "--screen"
+    assert _source_flags(parser.parse_args(["show"])) == "--wda http://localhost:8100"
+
+
+def test_usb_flag_selects_the_usb_source_and_reports_a_missing_phone(monkeypatch):
+    import subprocess
+
+    import pytest
+
+    pytest.importorskip("cv2")
+    pytest.importorskip("pymobiledevice3")
+    import wordlink.screen as screen
+    from wordlink.cli import _make_client, _source_flags, build_parser
+
+    args = build_parser().parse_args(["show", "--usb", "--udid", "ABC"])
+    client = _make_client(args)
+    assert isinstance(client, screen.UsbClient)
+    assert _source_flags(args) == "--usb --udid ABC"
+    assert client._command("x.png")[-5:] == ["dvt", "screenshot", "x.png", "--udid", "ABC"]
+
+    def fake_run(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 0, "", "12:00 host ERROR Device is not connected.\nINFO hint")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    client._fast = False
+    with pytest.raises(RuntimeError, match="Device is not connected"):
+        client.screenshot()
+
+
+def test_usb_helper_serves_many_screenshots_on_one_connection(tmp_path):
+    import asyncio
+    import io
+
+    from wordlink._usb_helper import serve
+
+    shots = iter([b"first", b"second"])
+    calls = []
+
+    async def capture():
+        calls.append(1)
+        return next(shots)
+
+    a, b = tmp_path / "a.png", tmp_path / "b.png"
+    out = io.StringIO()
+    last = asyncio.run(serve(capture, stdin=io.StringIO(f"{a}\n{b}\n"), out=out))
+    assert out.getvalue().split() == ["READY", "OK", "OK"]
+    assert (a.read_bytes(), b.read_bytes(), last, len(calls)) == (b"first", b"second", b"second", 2)
+
+
+def test_usb_fast_path_talks_to_a_running_helper(tmp_path, monkeypatch):
+    """Drive UsbClient's fast path against a stand-in helper process."""
+    import sys
+
+    import pytest
+
+    cv2 = pytest.importorskip("cv2")
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("pymobiledevice3")
+    import wordlink.screen as screen
+
+    png = tmp_path / "board.png"
+    cv2.imwrite(str(png), np.full((40, 60, 3), 200, dtype=np.uint8))
+    fake = tmp_path / "fake_helper.py"
+    fake.write_text(
+        "import shutil, sys\n"
+        "print('READY', flush=True)\n"
+        "for line in sys.stdin:\n"
+        f"    shutil.copy({str(png)!r}, line.strip()); print('OK', flush=True)\n"
+    )
+    client = screen.UsbClient()
+    monkeypatch.setattr(client, "_helper_command", lambda: [sys.executable, str(fake)])
+    monkeypatch.setattr(client, "_slow_screenshot", lambda path: pytest.fail("fell back to slow path"))
+    try:
+        first = client.screenshot()
+        helper = client._helper
+        second = client.screenshot()
+        assert first.shape == second.shape == (40, 60, 3)
+        assert client._helper is helper and helper.poll() is None  # same connection reused
+    finally:
+        client.close()
+    assert helper.poll() is not None  # helper exits when we close

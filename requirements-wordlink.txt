@@ -11,3 +11,9 @@ numpy>=1.24.0             # image arrays (already in requirements.txt)
 pytesseract>=0.3.10       # letter recognition; also needs the `tesseract` binary
                           #   macOS:  brew install tesseract
                           #   Ubuntu: sudo apt-get install tesseract-ocr
+
+# --- Optional: read a mirrored phone off this computer's screen (`--screen`) ---
+mss>=9.0.0                # cross-platform screen capture
+
+# --- Optional: read the phone over a USB cable, no Mac needed (`--usb`) ---
+pymobiledevice3>=11.0     # screenshots from an iPhone/iPad with Developer Mode on
