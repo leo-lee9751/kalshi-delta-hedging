@@ -88,6 +88,22 @@ uses. You need a Mac (or Windows with the right tooling), Xcode, and your iPhone
    python3 -m wordlink play --rows 4 --cols 4 --round-seconds 80 --max-words 40
    ```
 
+### Showing the words instead of playing them
+
+`show` reads the board the same way `play` does but only prints the words, with
+a small map of each path (the number is the swipe order, `1` = start). It asks
+the device for screenshots only and never sends a tap or drag. It keeps watching
+and reprints whenever the board changes; Ctrl-C stops it.
+
+```bash
+python3 -m wordlink show --rows 4 --cols 4 --region "LEFT,TOP,WIDTH,HEIGHT"
+python3 -m wordlink show --once ...                    # print once and exit
+python3 -m wordlink show --board "EITP/LLFO/IISE/ETLL" # no device needed
+```
+
+`--grids` sets how many words get a path map, `--more` how many extra are listed
+by name, and `--learn-dir` hides words already recorded in `rejected.txt`.
+
 ### Getting the grid region right (and calibrating a new device)
 
 OCR needs to know where the grid is. Different devices (iPhone vs iPad, or two

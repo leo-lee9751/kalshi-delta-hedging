@@ -319,3 +319,35 @@ def test_bundled_dictionary_finds_real_words():
     assert len(sols) > 20
     for s in sols:
         assert valid_path(s.path)
+
+
+# ---------------------------------------------------------------- show mode --
+
+def test_render_path_grid_numbers_the_swipe_order():
+    from wordlink.display import render_path_grid
+    from wordlink.solver import Solution
+
+    board = Board.from_lines(["CAT", "XXX"])
+    sol = Solution(word="CAT", path=((0, 0), (0, 1), (0, 2)), score=8)
+    lines = render_path_grid(board, sol)
+    assert lines[0].split() == ["1C", "2A", "3T"]
+    assert lines[1].split() == ["·", "·", "·"]
+
+
+def test_show_board_prints_words_and_sends_nothing(capsys):
+    from wordlink.cli import main
+
+    assert main(["show", "--board", "EITP/LLFO/IISE/ETLL", "--grids", "2"]) == 0
+    out = capsys.readouterr().out
+    assert "best first" in out
+    assert "1" in out and "·" in out
+
+
+def test_show_learn_dir_hides_rejected_words(tmp_path, capsys):
+    from wordlink.cli import main
+
+    assert main(["show", "--board", "EITP/LLFO/IISE/ETLL", "--grids", "1", "--more", "0"]) == 0
+    best = capsys.readouterr().out.split("best first")[1].split()[4]
+    (tmp_path / "rejected.txt").write_text(best + "\n")
+    assert main(["show", "--board", "EITP/LLFO/IISE/ETLL", "--learn-dir", str(tmp_path)]) == 0
+    assert f"{best} (" not in capsys.readouterr().out

@@ -160,6 +160,55 @@ def read_board_from_image(image, region):
     return read_board(image, region)
 
 
+def cmd_show(args) -> int:
+    """Print the words (with path maps) and never touch the device."""
+    import os
+
+    from .display import format_screen, load_word_set, solve_for_display, watch
+
+    render_kwargs = dict(grids=args.grids, per_row=args.per_row, more=args.more)
+    exclude = set()
+    if args.learn_dir:
+        exclude = load_word_set(os.path.join(args.learn_dir, "rejected.txt"))
+
+    if args.board or args.board_file:
+        board = _read_board(args)
+        solutions = [
+            s for s in _solve_board(board, args.min_length, args.dictionary)
+            if s.word not in exclude
+        ]
+        print(format_screen(board, solutions, **render_kwargs))
+        return 0
+
+    region = None
+    if args.region:
+        left, top, width, height = (int(v) for v in args.region.split(","))
+        from .vision import GridRegion
+
+        region = GridRegion(left, top, width, height, args.rows, args.cols)
+
+    solver = Solver(
+        load_trie(args.dictionary, min_length=args.min_length),
+        min_length=args.min_length,
+    )
+    watch(
+        WDAClient(base_url=args.wda),
+        solver,
+        rows=args.rows,
+        cols=args.cols,
+        region=region,
+        exclude=exclude,
+        poll_seconds=args.poll_ms / 1000.0,
+        settle_seconds=args.settle_ms / 1000.0,
+        change_threshold=args.change_threshold,
+        duration=args.round_seconds,
+        once=args.once,
+        screenshot_quality=args.screenshot_quality,
+        render_kwargs=render_kwargs,
+    )
+    return 0
+
+
 def cmd_play(args) -> int:
     region = None
     if args.region:
@@ -253,6 +302,30 @@ def build_parser() -> argparse.ArgumentParser:
     p_cal.add_argument("--annotated", default="calibration_annotated.png",
                        help="Where to save the annotated overlay preview.")
     p_cal.set_defaults(func=cmd_calibrate)
+
+    p_show = sub.add_parser(
+        "show",
+        help="Show the words (with path maps) instead of playing them. "
+        "Reads the device screen and never sends a tap or drag.",
+    )
+    p_show.add_argument("--board", help="Solve a typed board instead of the device, rows separated by '/'.")
+    p_show.add_argument("--board-file", help="Solve a board file instead of the device.")
+    p_show.add_argument("--wda", default="http://localhost:8100", help="WDA base URL.")
+    p_show.add_argument("--rows", type=int, default=4)
+    p_show.add_argument("--cols", type=int, default=4)
+    p_show.add_argument("--region", help="Grid pixel box 'left,top,width,height'. Omit to auto-detect.")
+    p_show.add_argument("--grids", type=int, default=8, help="Words to draw a path map for (default 8).")
+    p_show.add_argument("--per-row", type=int, default=4, help="Path maps per terminal row (default 4).")
+    p_show.add_argument("--more", type=int, default=20, help="Extra words listed by name only (default 20).")
+    p_show.add_argument("--once", action="store_true", help="Print the current board's words and exit.")
+    p_show.add_argument("--round-seconds", type=float, default=None, help="Stop watching after N seconds.")
+    p_show.add_argument("--poll-ms", type=int, default=400, help="How often to check the screen for a new board.")
+    p_show.add_argument("--settle-ms", type=int, default=350, help="Wait for the refill animation before re-reading.")
+    p_show.add_argument("--change-threshold", type=float, default=8.0, help="Pixel-change sensitivity for board-change detection.")
+    p_show.add_argument("--screenshot-quality", type=int, default=1, choices=[0, 1, 2],
+                        help="WDA screenshot compression: 0=PNG, 1=JPEG, 2=low JPEG (fastest).")
+    p_show.add_argument("--learn-dir", help="Hide words listed in this directory's rejected.txt.")
+    p_show.set_defaults(func=cmd_show)
 
     p_play = sub.add_parser("play", help="Play on a device via WebDriverAgent.")
     p_play.add_argument("--wda", default="http://localhost:8100", help="WDA base URL.")
