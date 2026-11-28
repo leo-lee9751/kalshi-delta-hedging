@@ -243,6 +243,7 @@ def cmd_show(args) -> int:
         once=args.once,
         screenshot_quality=args.screenshot_quality,
         render_kwargs=render_kwargs,
+        clear_screen=not args.no_clear,
     )
     return 0
 
@@ -376,6 +377,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_show.add_argument("--once", action="store_true", help="Print the current board's words and exit.")
     p_show.add_argument("--round-seconds", type=float, default=None, help="Stop watching after N seconds.")
     p_show.add_argument("--poll-ms", type=int, default=400, help="How often to check the screen for a new board.")
+    p_show.add_argument("--no-clear", action="store_true", help="Keep previous results instead of clearing the terminal.")
     p_show.add_argument("--settle-ms", type=int, default=350, help="Wait for the refill animation before re-reading.")
     p_show.add_argument("--change-threshold", type=float, default=8.0, help="Pixel-change sensitivity for board-change detection.")
     p_show.add_argument("--screenshot-quality", type=int, default=1, choices=[0, 1, 2],

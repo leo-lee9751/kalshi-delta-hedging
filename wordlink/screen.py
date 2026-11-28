@@ -102,6 +102,7 @@ class UsbClient:
         udid: Optional[str] = None,
         timeout: float = 90.0,
         fast: bool = True,
+        prefetch: bool = False,
     ) -> None:
         import importlib.util
         import tempfile
@@ -114,7 +115,11 @@ class UsbClient:
         self._timeout = timeout
         self._dir = tempfile.mkdtemp(prefix="wordlink_usb_")
         self._fast = fast
+        self._prefetch = prefetch
+        self._frame_capture_started = None
         self._fast_failures = 0
+        self._fast_retry_at = 0.0
+        self._capture_mode = "connecting"
         self._helper = None
         self._lines = None
         self._announced = False
@@ -125,6 +130,8 @@ class UsbClient:
         import sys
 
         cmd = [sys.executable, "-m", "wordlink._usb_helper"]
+        if self._prefetch:
+            cmd.append("--prefetch")
         if self._udid:
             cmd += ["--udid", self._udid]
         return cmd
@@ -196,7 +203,9 @@ class UsbClient:
         self._helper.stdin.write(path + "\n")
         self._helper.stdin.flush()
         reply = self._reply(20.0)
-        if reply != "OK":
+        if reply and reply.startswith("OK "):
+            self._frame_capture_started = float(reply.split()[1])
+        elif reply != "OK":
             raise RuntimeError(reply or self._helper_error() or "helper stopped answering")
         image = cv2.imread(path)
         if image is None:
@@ -208,7 +217,7 @@ class UsbClient:
     def _command(self, out_path: str):
         import sys
 
-        cmd = [sys.executable, "-m", "pymobiledevice3", "developer", "dvt", "screenshot", out_path]
+        cmd = [sys.executable, "-m", "wordlink._device_cli", "developer", "dvt", "screenshot", out_path]
         if self._udid:
             cmd += ["--udid", self._udid]
         return cmd
@@ -237,6 +246,7 @@ class UsbClient:
     def screenshot(self, save_path: Optional[str] = None):
         """Grab the phone's screen. Returns a BGR numpy image."""
         import os
+        import time
 
         import cv2
 
@@ -244,12 +254,19 @@ class UsbClient:
         if os.path.exists(path):
             os.remove(path)
         image = None
-        if self._fast and self._fast_failures < 2:
+        self._frame_capture_started = None
+        if self._fast and (self._fast_failures < 2 or time.monotonic() >= self._fast_retry_at):
             try:
                 image = self._fast_screenshot(path)
                 self._fast_failures = 0
+                self._fast_retry_at = 0.0
+                self._capture_mode = "persistent"
+                if self._announced:
+                    print("note: fast USB capture restored.")
+                    self._announced = False
             except Exception as exc:
                 self._fast_failures += 1
+                self._fast_retry_at = time.monotonic() + 5.0
                 self._stop_helper()
                 if not self._announced:
                     self._announced = True
@@ -257,6 +274,7 @@ class UsbClient:
                 if os.path.exists(path):
                     os.remove(path)
         if image is None:
+            self._capture_mode = "reconnecting"
             image = self._slow_screenshot(path)
         if save_path:
             cv2.imwrite(save_path, image)
@@ -271,6 +289,18 @@ class UsbClient:
 
     def reset_session(self) -> None:
         self._stop_helper()
+        # A disconnected phone must get a fresh persistent connection on return.
+        self._fast_failures = 0
+        self._fast_retry_at = 0.0
+        self._capture_mode = "connecting"
+
+    @property
+    def capture_mode(self) -> str:
+        return self._capture_mode
+
+    @property
+    def frame_capture_started(self) -> Optional[float]:
+        return self._frame_capture_started
 
     def close(self) -> None:
         self._stop_helper()

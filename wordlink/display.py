@@ -121,6 +121,7 @@ def watch(
     screenshot_quality: Optional[int] = 1,
     render_kwargs: Optional[dict] = None,
     out: Callable[[str], None] = print,
+    clear_screen: bool = True,
 ) -> int:
     """Read the device screen and print words; reprint when the board changes.
 
@@ -136,7 +137,8 @@ def watch(
         client.set_screenshot_quality(screenshot_quality)
 
     def show(board: Board) -> None:
-        _clear_screen()
+        if clear_screen:
+            _clear_screen()
         out(format_screen(board, solve_for_display(solver, board, exclude), **render_kwargs))
         if not once:
             out("\nWatching the screen for board changes (Ctrl-C to stop)...")
