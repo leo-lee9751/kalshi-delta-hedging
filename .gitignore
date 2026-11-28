@@ -12,6 +12,10 @@ dist/
 build/
 .venv/
 venv/
+.wordlink-preview/
+.pytest_cache/
+calibration.png
+calibration_annotated.png
 
 # Data / cache (large files, regeneratable)
 data/cache/

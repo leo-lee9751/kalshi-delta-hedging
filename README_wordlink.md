@@ -248,11 +248,83 @@ Turn the whole lot off for maximum speed with, e.g., `--jitter 0 --curve 0
   length and letter value ranks words in the same order, so "best words first"
   holds regardless.
 
+## Live PC practice preview (screenshots only)
+
+The preview draws a numbered best-word path over a live view of a 4×4 iPhone
+board. The path changes from green at the start through blue to purple at the
+finish, with arrows showing direction. It never sends taps or swipes.
+
+Install the existing optional dependencies and Tesseract first. On Windows,
+install Apple Devices, connect and trust the phone, and enable Developer Mode
+using the USB setup above. For an isolated Python environment:
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-wordlink.txt
+$env:PATH += ";C:\Program Files\Tesseract-OCR"
+```
+
+With a practice board visible, calibrate once to obtain its pixel bounds:
+
+```powershell
+.\.venv\Scripts\python.exe -m wordlink calibrate --usb --rows 4 --cols 4 --pick
+```
+
+Start the preview with the rectangle printed by calibration:
+
+```powershell
+.\wordlink-preview.cmd -Region "LEFT,TOP,WIDTH,HEIGHT"
+```
+
+After the first launch, double-click `wordlink-preview.cmd`; it remembers the
+rectangle and opens the local browser view at `http://127.0.0.1:8765`. Keep the
+iPhone unlocked and plugged in. **Stop preview** closes the screenshot connection.
+For a custom port, pass `-Port 8767` to the launcher.
+
+The cross-platform entry point is also available directly:
+
+```bash
+python -m wordlink.preview --region "LEFT,TOP,WIDTH,HEIGHT" --port 8765
+```
+
+Pairing files, calibration bounds, letter templates, and logs are stored in the
+ignored `.wordlink-preview/` directory. `--state-dir` changes that location;
+`--udid` selects a device. The browser service listens only on the local computer.
+
+Known, unambiguous letters are solved from the first clear screenshot. Unknown
+letters use parallel OCR after a second stable frame. Old paths disappear during
+board changes, and an older OCR result cannot overwrite a newer board. Capture
+speed still depends on the USB connection and phone. The displayed update time
+runs from the request for the changed screenshot to the new recommendation;
+it does not include time before the phone's next captured frame.
+
+The `Qu` tile is read as one tile containing two letters, including both glyphs
+in recognition and one numbered step in the path. Learned letters, including
+`Qu`, are cached between launches. Cached boards publish the image and result
+together without waiting for an OCR worker. The USB helper keeps at most one
+future screenshot in flight to overlap capture with PC processing. It retries
+the persistent connection after transient failures and phone reconnections
+instead of remaining permanently on the slower per-screenshot fallback.
+Image processing uses one OpenCV thread to avoid thread contention on busy PCs.
+The browser reconnects automatically when the service restarts; clicking
+**Stop preview** still stops it explicitly.
+
+Recommendations use a conservative common-word list filtered against lowercase
+ordinary entries from ESDB/SCOWL. Proper-name-only and uncommon entries are
+excluded; ordinary words that also happen to be names, such as `ROSE` and `WILL`,
+remain eligible. The game may have a different dictionary. Rankings use the
+solver's estimated score, rather than a guaranteed game score. Source and license
+notices are in `wordlink/data/wordlist-notices.txt`.
+
+For the text-only watcher, `show --no-clear` keeps previous results instead of
+clearing the terminal at each board change.
+
 ## Tests
 
 ```bash
 pip install pytest
 python3 -m pytest tests/test_wordlink.py -q
+python3 -m pytest tests/test_wordlink_preview.py -q
 ```
 
 Covers the trie, board parsing, adjacency/no-reuse rules, diagonal paths,
