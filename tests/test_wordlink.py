@@ -450,3 +450,79 @@ def test_usb_fast_path_talks_to_a_running_helper(tmp_path, monkeypatch):
     finally:
         client.close()
     assert helper.poll() is not None  # helper exits when we close
+
+
+def test_usb_session_reset_restores_fast_capture(monkeypatch):
+    import pytest
+    np = pytest.importorskip('numpy')
+    pytest.importorskip('cv2')
+    pytest.importorskip('pymobiledevice3')
+    from wordlink.screen import UsbClient
+
+    client = UsbClient()
+    client._fast_failures = 2
+    client._fast_retry_at = float('inf')
+    image = np.zeros((10, 10, 3), dtype=np.uint8)
+    monkeypatch.setattr(client, '_fast_screenshot', lambda _: image)
+    monkeypatch.setattr(client, '_slow_screenshot', lambda _: pytest.fail('remained on slow fallback'))
+    client.reset_session()
+    assert client.screenshot() is image
+    assert client.capture_mode == 'persistent'
+
+
+def test_usb_slow_fallback_periodically_retries_fast_capture(monkeypatch):
+    import time
+    import pytest
+    np = pytest.importorskip('numpy')
+    pytest.importorskip('cv2')
+    pytest.importorskip('pymobiledevice3')
+    from wordlink.screen import UsbClient
+
+    client = UsbClient()
+    clock = [100.]
+    monkeypatch.setattr(time, 'monotonic', lambda: clock[0])
+    image = np.zeros((10, 10, 3), dtype=np.uint8)
+    fast_calls = []
+    slow_calls = []
+    def fast(_):
+        fast_calls.append(1)
+        if len(fast_calls) <= 2:
+            raise RuntimeError('temporary USB error')
+        return image
+    monkeypatch.setattr(client, '_fast_screenshot', fast)
+    monkeypatch.setattr(client, '_slow_screenshot', lambda _: slow_calls.append(1) or image)
+    client.screenshot()
+    client.screenshot()
+    clock[0] = 101.
+    client.screenshot()
+    assert len(fast_calls) == 2
+    assert len(slow_calls) == 3
+    clock[0] = 106.
+    assert client.screenshot() is image
+    assert len(fast_calls) == 3
+    assert len(slow_calls) == 3
+    assert client.capture_mode == 'persistent'
+
+
+def test_usb_prefetch_is_bounded_and_reports_actual_capture_time(tmp_path):
+    import asyncio
+    import io
+    import time
+    from wordlink._usb_helper import serve
+
+    calls = []
+    async def capture():
+        calls.append(len(calls)+1)
+        await asyncio.sleep(.001)
+        return f'frame-{calls[-1]}'.encode()
+    first, second = tmp_path/'a.png', tmp_path/'b.png'
+    out = io.StringIO()
+    before = time.monotonic()
+    asyncio.run(serve(capture, stdin=io.StringIO(f'{first}\n{second}\n'), out=out, prefetch=True))
+    replies = out.getvalue().splitlines()
+    assert replies[0] == 'READY'
+    assert all(line.startswith('OK ') for line in replies[1:])
+    assert all(before <= float(line.split()[1]) <= time.monotonic() for line in replies[1:])
+    assert first.read_bytes() == b'frame-1'
+    assert second.read_bytes() == b'frame-2'
+    assert 2 <= len(calls) <= 3
