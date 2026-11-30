@@ -121,6 +121,9 @@ class UsbClient:
         self._fast_retry_at = 0.0
         self._capture_mode = "connecting"
         self._helper = None
+        self._shared_memory = None
+        self._last_payload = None
+        self._last_image = None
         self._lines = None
         self._announced = False
 
@@ -132,6 +135,8 @@ class UsbClient:
         cmd = [sys.executable, "-m", "wordlink._usb_helper"]
         if self._prefetch:
             cmd.append("--prefetch")
+        if self._shared_memory is not None:
+            cmd += ["--shared-memory", self._shared_memory.name]
         if self._udid:
             cmd += ["--udid", self._udid]
         return cmd
@@ -145,6 +150,11 @@ class UsbClient:
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         env = dict(os.environ, PYTHONIOENCODING="utf-8")
         env["PYTHONPATH"] = root + os.pathsep + env.get("PYTHONPATH", "")
+        try:
+            from multiprocessing.shared_memory import SharedMemory
+            self._shared_memory = SharedMemory(create=True, size=16*1024*1024)
+        except (ImportError, OSError):
+            self._shared_memory = None  # Older/restricted hosts retain file transport.
         self._errlog = open(os.path.join(self._dir, "helper.log"), "w+", encoding="utf-8")
         proc = subprocess.Popen(
             self._helper_command(),
@@ -187,13 +197,23 @@ class UsbClient:
 
     def _stop_helper(self) -> None:
         proc, self._helper, self._lines = self._helper, None, None
-        if proc is None:
-            return
         try:
-            proc.stdin.close()
-            proc.wait(timeout=3)
-        except Exception:
-            proc.kill()
+            if proc is not None:
+                try:
+                    proc.stdin.close()
+                    proc.wait(timeout=3)
+                except Exception:
+                    proc.kill()
+                    proc.wait(timeout=3)
+        finally:
+            shared, self._shared_memory = self._shared_memory, None
+            self._last_payload, self._last_image = None, None
+            if shared is not None:
+                shared.close()
+                try:
+                    shared.unlink()
+                except FileNotFoundError:
+                    pass
 
     def _fast_screenshot(self, path: str):
         import cv2
@@ -203,11 +223,27 @@ class UsbClient:
         self._helper.stdin.write(path + "\n")
         self._helper.stdin.flush()
         reply = self._reply(20.0)
-        if reply and reply.startswith("OK "):
+        if reply and reply.startswith("MEM "):
+            import numpy as np
+            _, started, size = reply.split()
+            size = int(size)
+            if self._shared_memory is None or not 0 < size <= self._shared_memory.size:
+                raise RuntimeError("invalid screenshot buffer size")
+            self._frame_capture_started = float(started)
+            payload = bytes(self._shared_memory.buf[:size])
+            if payload == self._last_payload and self._last_image is not None:
+                image = self._last_image.copy()
+            else:
+                image = cv2.imdecode(np.frombuffer(payload, dtype=np.uint8), cv2.IMREAD_COLOR)
+                if image is not None:
+                    self._last_payload, self._last_image = payload, image.copy()
+        elif reply and reply.startswith("OK "):
             self._frame_capture_started = float(reply.split()[1])
+            image = cv2.imread(path)
         elif reply != "OK":
             raise RuntimeError(reply or self._helper_error() or "helper stopped answering")
-        image = cv2.imread(path)
+        else:
+            image = cv2.imread(path)
         if image is None:
             raise RuntimeError("helper wrote an unreadable screenshot")
         return image

@@ -11,9 +11,11 @@ Protocol, one line each way:
     helper -> parent   READY                 (connected, waiting for requests)
     parent -> helper   <path to write PNG>
     helper -> parent   OK [capture-start-monotonic] | ERR <message>
+    helper -> parent   MEM capture-start-monotonic byte-count (shared buffer)
 The helper exits when its stdin closes.
 With --prefetch, at most one future capture is in flight, and successful replies
 include its actual capture-start timestamp so frame age is not understated.
+The optional shared buffer avoids a screenshot file write/read for every frame.
 """
 
 from __future__ import annotations
@@ -37,6 +39,7 @@ async def serve(
     stdin=None,
     out=None,
     prefetch: bool = False,
+    shared_buffer=None,
 ) -> bytes:
     """Answer screenshot requests until stdin closes. Returns the last PNG."""
     stdin = stdin or sys.stdin
@@ -68,9 +71,13 @@ async def serve(
                 # and analyses this frame. Never build a queue of old frames.
                 if prefetch:
                     pending = loop.create_task(timed_capture())
-                with open(path, "wb") as fh:
-                    fh.write(last)
-                _say(out, f"OK {started:.9f}" if prefetch else "OK")
+                if shared_buffer is not None and len(last) <= len(shared_buffer):
+                    shared_buffer[:len(last)] = last
+                    _say(out, f"MEM {started:.9f} {len(last)}")
+                else:
+                    with open(path, "wb") as fh:
+                        fh.write(last)
+                    _say(out, f"OK {started:.9f}" if prefetch else "OK")
             except Exception as exc:  # report and let the parent decide
                 _say(out, f"ERR {type(exc).__name__}: {exc}")
                 raise
@@ -88,6 +95,12 @@ def main() -> int:
     prefetch = "--prefetch" in sys.argv
     if prefetch:
         sys.argv.remove("--prefetch")
+    shared = None
+    if "--shared-memory" in sys.argv:
+        from multiprocessing.shared_memory import SharedMemory
+        index = sys.argv.index("--shared-memory")
+        shared = SharedMemory(name=sys.argv[index+1])
+        del sys.argv[index:index+2]
     from pymobiledevice3.__main__ import main as pmd3_main
     from pymobiledevice3.services.dvt.instruments.screenshot import Screenshot
 
@@ -97,14 +110,19 @@ def main() -> int:
     sys.stdout = sys.stderr
 
     async def get_screenshot(self) -> bytes:
-        return await serve(lambda: original(self), out=protocol_out, prefetch=prefetch)
+        return await serve(lambda: original(self), out=protocol_out, prefetch=prefetch,
+                           shared_buffer=shared.buf if shared is not None else None)
 
     Screenshot.get_screenshot = get_screenshot
 
     # The command still wants an output file for its (final) screenshot.
     scratch = os.path.join(tempfile.mkdtemp(prefix="wordlink_usb_"), "last.png")
     sys.argv = ["pymobiledevice3", "developer", "dvt", "screenshot", scratch] + sys.argv[1:]
-    result = pmd3_main()
+    try:
+        result = pmd3_main()
+    finally:
+        if shared is not None:
+            shared.close()
     return int(result) if isinstance(result, int) else 0
 
 

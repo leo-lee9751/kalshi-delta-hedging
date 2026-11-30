@@ -30,47 +30,58 @@ CACHE = DEFAULT_STATE_DIR / 'letters.npz'
 PRACTICE_WORDS = HERE / 'data' / 'practice-words.txt'
 
 
-def extract_glyphs(image, region):
-    """Read just the printed letters, excluding the score dots and tile edges."""
+def tile_glyph(cell, cw, ch):
+    if not cell.size:
+        return None
+    gray = cv2.cvtColor(cell, cv2.COLOR_BGR2GRAY)
+    border = np.concatenate((gray[:3].ravel(), gray[-3:].ravel(), gray[:, :3].ravel(), gray[:, -3:].ravel()))
+    background = float(np.median(border))
+    # Selected tiles can have dark backgrounds and white lettering. Compare
+    # both polarities to the tile background, preserving the normal mask.
+    masks = ((gray < min(85, background-40)).astype(np.uint8)*255,
+             (gray > max(160, background+40)).astype(np.uint8)*255)
+    for mask in masks:
+        count, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+        if count < 2:
+            continue
+        idx = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+        main_area = stats[idx, cv2.CC_STAT_AREA]
+        # Keep both components of Qu; score dots sit below this crop.
+        keep = [i for i in range(1, count)
+                if stats[i, cv2.CC_STAT_AREA] >= max(30, main_area*.10)
+                and stats[i, cv2.CC_STAT_HEIGHT] >= ch*.12]
+        if not keep:
+            continue
+        combined = np.isin(labels, keep).astype(np.uint8)*255
+        gx, gy, gw, gh = cv2.boundingRect(combined)
+        area = int(np.count_nonzero(combined))
+        if area < 65 or gh < ch*.22 or area > cell.shape[0]*cell.shape[1]*.65:
+            continue
+        if abs(gx+gw/2-cell.shape[1]/2) > cw*.10 or abs(gy+gh/2+ch*.17-ch*.45) > ch*.08:
+            continue
+        letter = combined[gy:gy+gh, gx:gx+gw]
+        scale = min(40/gw, 48/gh)
+        resized = cv2.resize(letter, (max(1, round(gw*scale)), max(1, round(gh*scale))), interpolation=cv2.INTER_AREA)
+        canvas = np.zeros((56, 48), dtype=np.uint8)
+        hh, ww = resized.shape
+        yy, xx = (56-hh)//2, (48-ww)//2
+        canvas[yy:yy+hh, xx:xx+ww] = resized
+        return canvas
+    return None
+
+
+def extract_glyphs(image, region, partial=False):
+    """Read normal/selected letters; optionally retain unobscured tile evidence."""
     glyphs = []
     cw, ch = region.width / 4, region.height / 4
     for row in range(4):
         for col in range(4):
             x, y = region.left + col * cw, region.top + row * ch
             cell = image[int(y + ch*.17):int(y + ch*.68), int(x + cw*.20):int(x + cw*.80)]
-            gray = cv2.cvtColor(cell, cv2.COLOR_BGR2GRAY)
-            if np.percentile(gray, 85) < 130:
-                return None
-            mask = (gray < 85).astype(np.uint8) * 255
-            count, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
-            if count < 2:
-                return None
-            idx = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
-            # A Qu tile has two disconnected glyphs. Keep the substantial
-            # components together; score dots sit below this crop.
-            main_area = stats[idx, cv2.CC_STAT_AREA]
-            keep = [i for i in range(1, count)
-                    if stats[i, cv2.CC_STAT_AREA] >= max(30, main_area*.10)
-                    and stats[i, cv2.CC_STAT_HEIGHT] >= ch*.12]
-            if not keep:
-                return None
-            combined = np.isin(labels, keep).astype(np.uint8)*255
-            gx, gy, gw, gh = cv2.boundingRect(combined)
-            area = int(np.count_nonzero(combined))
-            if area < 65 or gh < ch*.22 or area > cell.shape[0]*cell.shape[1]*.65:
-                return None
-            # Only accept letters seated in their tiles, not falling/refilling glyphs.
-            if abs(gx+gw/2-cell.shape[1]/2) > cw*.10 or abs(gy+gh/2+ch*.17-ch*.45) > ch*.08:
-                return None
-            letter = combined[gy:gy+gh, gx:gx+gw]
-            scale = min(40/gw, 48/gh)
-            resized = cv2.resize(letter, (max(1, round(gw*scale)), max(1, round(gh*scale))), interpolation=cv2.INTER_AREA)
-            canvas = np.zeros((56, 48), dtype=np.uint8)
-            hh, ww = resized.shape
-            yy, xx = (56-hh)//2, (48-ww)//2
-            canvas[yy:yy+hh, xx:xx+ww] = resized
-            glyphs.append(canvas)
-    return np.stack(glyphs)
+            glyphs.append(tile_glyph(cell, cw, ch))
+    if partial:
+        return glyphs
+    return np.stack(glyphs) if all(g is not None for g in glyphs) else None
 
 
 def same_board(a, b):
@@ -236,6 +247,25 @@ class Preview:
             self.generation += 1
             self.state.update(best=None, board=None, alternatives=[], generation=self.generation, update_ms=None)
 
+    def matches_displayed_board(self, observed):
+        """Keep the route during selection while visible letters still agree.
+
+        Any readable changed tile rejects the old route immediately. A finger
+        may cover some tiles, but at least half the board must remain readable.
+        """
+        with self.condition:
+            if not self.state['best'] or self.last_good is None:
+                return False
+            visible = [(i, glyph) for i, glyph in enumerate(observed) if glyph is not None]
+            if len(visible) < 8:
+                return False
+            letters = [letter for row in self.state['board'] for letter in row]
+            for i, glyph in visible:
+                distance = float(np.mean(np.abs(glyph.astype(np.float32)-self.last_good[i].astype(np.float32)))/255)
+                if distance >= .045 and self.reader.match(glyph, .035, .008) != letters[i]:
+                    return False
+            return True
+
     def capture(self):
         client = UsbClient(udid=self.udid, timeout=35, prefetch=True)
         failures = 0
@@ -246,19 +276,25 @@ class Preview:
                     image = client.screenshot()
                     started = getattr(client, 'frame_capture_started', None) or started
                     capture_ms = round((time.monotonic()-started)*1000)
+                    frame_started_at = round((time.time()-(time.monotonic()-started))*1000)
                     r = self.region
                     x, y = max(0, r.left-16), max(0, r.top-16)
                     right, bottom = min(image.shape[1], r.left+r.width+16), min(image.shape[0], r.top+r.height+16)
                     crop = image[y:bottom, x:right]
-                    small = cv2.resize(crop, (768, 768), interpolation=cv2.INTER_AREA)
-                    _, encoded = cv2.imencode('.jpg', small, [cv2.IMWRITE_JPEG_QUALITY, 84])
-                    glyphs = extract_glyphs(image, r)
+                    small = cv2.resize(crop, (640, 640), interpolation=cv2.INTER_AREA)
+                    _, encoded = cv2.imencode('.jpg', small, [cv2.IMWRITE_JPEG_QUALITY, 78])
+                    observed = extract_glyphs(image, r, partial=True)
+                    glyphs = np.stack(observed) if all(g is not None for g in observed) else None
                     failures = 0
+                    if self.matches_displayed_board(observed):
+                        self.publish(frame_started=started, frame_started_at=frame_started_at, frame=base64.b64encode(encoded).decode(), connected=True, capture_ms=capture_ms,
+                                     capture_mode=getattr(client, 'capture_mode', 'unknown'), status='Live · best word ready')
+                        continue
                     if glyphs is None:
                         if self.candidate is not None:
                             self.invalidate()
                         self.candidate, self.stable = None, 0
-                        self.publish(frame=base64.b64encode(encoded).decode(), connected=True, capture_ms=capture_ms, capture_mode=getattr(client, 'capture_mode', 'unknown'),
+                        self.publish(frame_started=started, frame_started_at=frame_started_at, frame=base64.b64encode(encoded).decode(), connected=True, capture_ms=capture_ms, capture_mode=getattr(client, 'capture_mode', 'unknown'),
                                      best=None, alternatives=[], board=None, status='Open a practice board on your iPhone')
                         continue
                     with self.condition:
@@ -282,7 +318,7 @@ class Preview:
                                 except queue.Empty:
                                     pass
                                 self.jobs.put_nowait(job)
-                        self.publish(frame=base64.b64encode(encoded).decode(), connected=True, capture_ms=capture_ms, capture_mode=getattr(client, 'capture_mode', 'unknown'),
+                        self.publish(frame_started=started, frame_started_at=frame_started_at, frame=base64.b64encode(encoded).decode(), connected=True, capture_ms=capture_ms, capture_mode=getattr(client, 'capture_mode', 'unknown'),
                                      geometry=dict(left=(r.left-x)/(right-x), top=(r.top-y)/(bottom-y), width=r.width/(right-x), height=r.height/(bottom-y)))
                 except Exception as exc:
                     failures += 1
