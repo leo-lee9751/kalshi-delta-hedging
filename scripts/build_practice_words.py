@@ -28,7 +28,7 @@ def main():
         words = re.sub(r'<[^>]*>|\{[^}]*\}', '', words.split('#', 1)[0])
         ordinary.update(w.upper() for w in re.findall(r"(?<![A-Za-z'’-])[a-z]+(?![A-Za-z'’-])", words))
     excluded = {'ABIGAIL', 'ABIGAILS', 'JANE', 'JANES', 'JOHN', 'JOHNS', 'JOHNNY',
-                'JOHNNIES', 'JONES', 'JONESES', 'ROMEO', 'ROMEOS', 'PARIS'}
+                'JOHNNIES', 'JONES', 'JONESES', 'ROMEO', 'ROMEOS', 'PARIS', 'TONY', 'TROY'}
     accepted = (common & ordinary) - excluded
     (data_dir / 'practice-words.txt').write_text('\n'.join(sorted(accepted))+'\n', encoding='utf-8')
     print(f'{len(accepted)} ordinary words; {len(common-accepted)} uncommon/name entries removed')
