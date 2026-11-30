@@ -112,10 +112,78 @@ def test_blank_screen_is_not_a_board(region):
     assert p.extract_glyphs(p.np.zeros((1400, 1200, 3), dtype=p.np.uint8), region) is None
 
 
+def selected_image(image, region, white_letters=True):
+    image = image.copy()
+    for row in range(4):
+        for col in range(4):
+            y, x = region.top+row*240, region.left+col*240
+            tile = image[y+5:y+235, x+5:x+235]
+            ink = p.cv2.cvtColor(tile, p.cv2.COLOR_BGR2GRAY) < 85
+            tile[:] = (160, 65, 25)
+            tile[ink] = 255 if white_letters else 0
+    return image
+
+
+@pytest.mark.parametrize('white_letters', [True, False])
+def test_selected_tile_colors_preserve_cached_letters(app, region, white_letters):
+    image = selected_image(board_image(FIRST, region), region, white_letters)
+    glyphs = p.extract_glyphs(image, region)
+    assert glyphs is not None
+    assert app.reader.cached(glyphs) == list(''.join(FIRST))
+
+
+def test_selection_can_cover_tiles_but_changed_letters_clear_old_route(app, region):
+    glyphs = p.extract_glyphs(board_image(FIRST, region), region)
+    app.finish_recommendation(0, glyphs, list(''.join(FIRST)), time.monotonic())
+    observed = list(glyphs)
+    observed[8:] = [None]*8
+    assert app.matches_displayed_board(observed)
+    observed[0] = p.extract_glyphs(board_image(SECOND, region), region)[0]
+    assert not app.matches_displayed_board(observed)
+    assert not app.matches_displayed_board([None]*16)
+
+
+def test_overlay_survives_selection_then_replaces_on_actual_reset(app, region, monkeypatch):
+    current = [board_image(FIRST, region)]
+    captured = threading.Event()
+    class Camera:
+        def __init__(self, **_): pass
+        def screenshot(self):
+            time.sleep(.03)
+            image = current[0].copy()
+            captured.set()
+            return image
+        def close(self): pass
+        def reset_session(self): pass
+    monkeypatch.setattr(p, 'UsbClient', Camera)
+    capture = threading.Thread(target=app.capture, daemon=True)
+    capture.start()
+    try:
+        old = wait_best(app, 'POORLY')
+        selected = selected_image(board_image(FIRST, region), region)
+        y, x = region.top+3*240, region.left+3*240
+        selected[y:y+240, x:x+240] = 105  # Finger hides one letter.
+        assert p.extract_glyphs(selected, region) is None
+        current[0] = selected
+        captured.clear()
+        assert captured.wait(2)
+        time.sleep(.12)
+        held = app.snapshot()
+        assert held['best'] == old['best']
+        assert held['generation'] == old['generation']
+        current[0] = board_image(SECOND, region)
+        expected = app.solver.solve(Board.from_lines(SECOND))[0].word
+        new = wait_best(app, expected)
+        assert new['generation'] > old['generation']
+    finally:
+        app.stop.set()
+        capture.join(2)
+
+
 def test_name_filter_preserves_ordinary_words():
     words = set(p.PRACTICE_WORDS.read_text().split())
     assert {'ROSE', 'WILL', 'MAY', 'POORLY', 'INSTALLER', 'RETAINS'} <= words
-    assert not {'ABIGAIL', 'JOHN', 'JANE', 'PARIS', 'ROMEO', 'ALAN', 'ANNA', 'BACH'} & words
+    assert not {'ABIGAIL', 'JOHN', 'JANE', 'PARIS', 'ROMEO', 'ALAN', 'ANNA', 'BACH', 'TONY', 'TROY'} & words
 
 
 def test_best_path_spells_word_without_reusing_cells(app):

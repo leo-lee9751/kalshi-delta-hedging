@@ -526,3 +526,89 @@ def test_usb_prefetch_is_bounded_and_reports_actual_capture_time(tmp_path):
     assert first.read_bytes() == b'frame-1'
     assert second.read_bytes() == b'frame-2'
     assert 2 <= len(calls) <= 3
+
+
+def test_usb_helper_shared_buffer_preserves_bytes_without_files(tmp_path):
+    import asyncio
+    import io
+    from wordlink._usb_helper import serve
+
+    payload = b'\x89PNG\r\n\x00\xffbinary frame\n'
+    async def capture():
+        return payload
+    buffer = bytearray(128)
+    destination = tmp_path/'unused.png'
+    out = io.StringIO()
+    last = asyncio.run(serve(capture, stdin=io.StringIO(f'{destination}\n'), out=out,
+                             prefetch=True, shared_buffer=buffer))
+    reply = out.getvalue().splitlines()[1].split()
+    assert reply[0] == 'MEM'
+    assert int(reply[2]) == len(payload)
+    assert bytes(buffer[:len(payload)]) == last == payload
+    assert not destination.exists()
+
+
+def test_usb_helper_oversized_frame_falls_back_without_truncation(tmp_path):
+    import asyncio
+    import io
+    from wordlink._usb_helper import serve
+
+    async def capture():
+        return b'oversized screenshot'
+    destination = tmp_path/'large.png'
+    out = io.StringIO()
+    asyncio.run(serve(capture, stdin=io.StringIO(f'{destination}\n'), out=out,
+                      shared_buffer=bytearray(2)))
+    assert destination.read_bytes() == b'oversized screenshot'
+    assert out.getvalue().splitlines() == ['READY', 'OK']
+
+
+def test_usb_shared_transport_reuses_buffer_and_releases_it(tmp_path, monkeypatch):
+    import sys
+    from multiprocessing.shared_memory import SharedMemory
+    import pytest
+    cv2 = pytest.importorskip('cv2')
+    np = pytest.importorskip('numpy')
+    from wordlink.screen import UsbClient
+
+    image = np.arange(40*60*3,dtype=np.uint8).reshape(40,60,3)
+    png = tmp_path/'source.png'
+    cv2.imwrite(str(png), image)
+    fake = tmp_path/'memory_helper.py'
+    fake.write_text(
+        "import sys,time\nfrom multiprocessing.shared_memory import SharedMemory\n"
+        "shared=SharedMemory(name=sys.argv[1])\n"
+        "print('READY',flush=True)\n"
+        "try:\n"
+        " for line in sys.stdin:\n"
+        f"  payload=open({str(png)!r},'rb').read()\n"
+        "  shared.buf[:len(payload)]=payload\n"
+        "  print(f'MEM {time.monotonic()} {len(payload)}',flush=True)\n"
+        "finally:\n shared.close()\n"
+    )
+    client=UsbClient(prefetch=True)
+    monkeypatch.setattr(client,'_helper_command',lambda:[sys.executable,str(fake),client._shared_memory.name])
+    monkeypatch.setattr(client,'_slow_screenshot',lambda _:pytest.fail('unexpected slow capture'))
+    try:
+        first=client.screenshot()
+        name=client._shared_memory.name
+        decode = cv2.imdecode
+        # Identical screenshots reuse the decoded image, with independent
+        # returned pixels so callers cannot damage the retained frame.
+        monkeypatch.setattr(cv2,'imdecode',lambda *_:pytest.fail('decoded unchanged PNG again'))
+        first[:] = 0
+        second=client.screenshot()
+        assert np.array_equal(second,image)
+        monkeypatch.setattr(cv2,'imdecode',decode)
+        changed=255-image
+        cv2.imwrite(str(png),changed)
+        assert np.array_equal(client.screenshot(),changed)
+        assert client._shared_memory.name == name
+        assert client.frame_capture_started is not None
+        assert not (tmp_path/'shot.png').exists()
+        from pathlib import Path
+        assert not (Path(client._dir)/'shot.png').exists()
+    finally:
+        client.close()
+    with pytest.raises(FileNotFoundError):
+        SharedMemory(name=name)
